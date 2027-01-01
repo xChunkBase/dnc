@@ -1,0 +1,123 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-amd64
+            os: ubuntu-latest
+            cc: gcc
+            ar: ar
+            ext: ""
+            archive: tar.gz
+          - target: linux-arm64
+            os: ubuntu-24.04-arm
+            cc: gcc
+            ar: ar
+            ext: ""
+            archive: tar.gz
+          - target: macos-arm64
+            os: macos-latest
+            cc: clang
+            ar: ar
+            ext: ""
+            archive: tar.gz
+          - target: macos-amd64
+            os: macos-latest
+            cc: "clang -arch x86_64"
+            ar: ar
+            cross: "true"
+            ext: ""
+            archive: tar.gz
+          - target: windows-amd64
+            os: windows-latest
+            cc: gcc
+            ar: ar
+            ext: ".exe"
+            archive: zip
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc make
+
+      - name: Build and test (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          make clean all CC="${{ matrix.cc }}" AR="${{ matrix.ar }}"
+          if [ "${{ matrix.cross }}" != "true" ] && [ -d tests ]; then
+            make test sim CC="${{ matrix.cc }}" AR="${{ matrix.ar }}"
+          fi
+          strip build/dnc-server build/dnc-client
+
+      - name: Build and test (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          make clean all CC=gcc AR=ar OS=Windows_NT
+          if [ -d tests ]; then
+            make test CC=gcc AR=ar OS=Windows_NT
+          fi
+          strip build/dnc-server.exe build/dnc-client.exe
+
+      - name: Package (tar.gz)
+        if: matrix.archive == 'tar.gz'
+        run: |
+          mkdir -p dist/dnc-${{ matrix.target }}
+          cp build/dnc-server build/dnc-client README.md dist/dnc-${{ matrix.target }}/
+          tar -czf dist/dnc-${{ matrix.target }}.tar.gz -C dist dnc-${{ matrix.target }}
+
+      - name: Package (zip)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "dist/dnc-${{ matrix.target }}" | Out-Null
+          Copy-Item build/dnc-server.exe, build/dnc-client.exe, README.md "dist/dnc-${{ matrix.target }}/"
+          Compress-Archive -Path "dist/dnc-${{ matrix.target }}" -DestinationPath "dist/dnc-${{ matrix.target }}.zip"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dnc-${{ matrix.target }}
+          path: |
+            dist/dnc-${{ matrix.target }}.tar.gz
+            dist/dnc-${{ matrix.target }}.zip
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/dnc-*.tar.gz
+            release-assets/dnc-*.zip

@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64 (GCC + ASan/UBSan)
+            os: ubuntu-latest
+            san: true
+          - name: macOS arm64 (Clang)
+            os: macos-latest
+            san: false
+          - name: Windows x86_64 (MinGW-w64)
+            os: windows-latest
+            san: false
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc make
+
+      - name: Build and test (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          make clean all
+          if [ -d tests ]; then
+            make test sim
+            if [ "${{ matrix.san }}" = "true" ]; then
+              make test-san sim-san
+            fi
+          fi
+
+      - name: Build and test (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          make clean all CC=gcc AR=ar OS=Windows_NT
+          if [ -d tests ]; then
+            make test CC=gcc AR=ar OS=Windows_NT
+          fi
